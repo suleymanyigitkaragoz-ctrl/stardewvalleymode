@@ -1,0 +1,71 @@
+name: OneDayFarm Build
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      # 1) Repoyu indir
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2) mod.zip dosyasını çıkar
+      - name: Unzip mod.zip
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "mod.zip")) { Write-Error "mod.zip repo kökünde bulunamadı"; exit 1 }
+          Expand-Archive -Path "mod.zip" -DestinationPath "extracted" -Force
+          Get-ChildItem -Path "extracted" -Recurse | Select-Object FullName
+
+      # 3) Çıkan klasörde .csproj dosyasını bul
+      - name: Find project file
+        id: find
+        shell: pwsh
+        run: |
+          $proj = Get-ChildItem -Path "extracted" -Filter "*.csproj" -Recurse | Select-Object -First 1
+          if (-not $proj) { Write-Error ".csproj bulunamadı"; exit 1 }
+          "proj=$($proj.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      # 4) .NET SDK kur
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            6.0.x
+            8.0.x
+
+      # 5) Bağımlılıkları geri yükle
+      - name: Restore dependencies
+        run: dotnet restore "${{ steps.find.outputs.proj }}"
+
+      # 6) Projeyi derle
+      - name: Build
+        run: dotnet build "${{ steps.find.outputs.proj }}" --configuration Release --no-restore
+
+      # 7) Mod klasörünü hazırla (DLL + manifest)
+      - name: Package mod
+        shell: pwsh
+        run: |
+          $dll = Get-ChildItem -Path "extracted" -Filter "OneDayFarm.dll" -Recurse |
+                 Where-Object { $_.FullName -match "\\bin\\Release\\" } | Select-Object -First 1
+          if (-not $dll) { Write-Error "OneDayFarm.dll bulunamadı"; exit 1 }
+
+          $out = "dist/OneDayFarm"
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          Copy-Item $dll.FullName -Destination $out
+          $manifest = Get-ChildItem -Path "extracted" -Filter "manifest.json" -Recurse | Select-Object -First 1
+          Copy-Item $manifest.FullName -Destination $out
+
+      # 8) Çıktıyı artifact olarak yükle
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OneDayFarm
+          path: dist/OneDayFarm
